@@ -88,6 +88,9 @@ pub const ICE_ALBEDO: f64 = 0.7;
 pub const SECONDS_PER_HOUR: f64 = 3600.0;
 pub const HOURS_PER_DAY: f64 = 24.0;
 
+/// Units of years. The upper end of the range Starform and StarGen draw a system's age from.
+pub const MAX_SYSTEM_AGE: f64 = 6.0e9;
+
 pub const CM_PER_AU: f64 = 1.495978707E13;
 pub const CM_PER_KM: f64 = 1.0E5;
 pub const KM_PER_AU: f64 = CM_PER_AU / CM_PER_KM;

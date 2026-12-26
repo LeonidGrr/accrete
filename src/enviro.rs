@@ -107,8 +107,9 @@ pub fn period(separation: &f64, small_mass: &f64, large_mass: &f64) -> f64 {
 /// Fogg's information for this routine came from Dole "Habitable Planets for Man", Blaisdell Publishing Company, NY, 1964. From this, he came up with his eq.12, which is the equation for the base_angular_velocity below.
 /// Going a bit further, he found an equation for the change in angular velocity per time (dw/dt) from P. Goldreich and S. Soter's paper "Q in the Solar System" in Icarus, vol 5, pp.375-389 (1966).
 /// Comparing to the change in angular velocity for the Earth, we can come up with an approximation for our new planet (his eq.13) and take that into account.
-/// Returns the day length in hours.
-pub fn day_length(planet: &mut Planetesimal, stellar_mass: &f64, main_sequence_age: &f64) -> f64 {
+/// The age of the system is in years. Returns the day length in hours and sets `resonant_period`.
+pub fn day_length(planet: &mut Planetesimal, stellar_mass: &f64, age: &f64) -> f64 {
+    planet.resonant_period = false;
     let planet_mass_in_grams = planet.mass * SOLAR_MASS_IN_GRAMS;
     let equatorial_radius_in_cm = planet.radius * CM_PER_KM;
     let year_in_hours = planet.orbital_period_days * HOURS_PER_DAY;
@@ -128,7 +129,7 @@ pub fn day_length(planet: &mut Planetesimal, stellar_mass: &f64, main_sequence_a
         * stellar_mass.powf(2.0)
         * (1.0 / planet.a.powf(6.0));
 
-    let ang_velocity = base_angular_velocity + (change_in_angular_velocity * main_sequence_age);
+    let ang_velocity = base_angular_velocity + (change_in_angular_velocity * age);
 
     let (stopped, day_in_hours) = match ang_velocity <= 0.0 {
         true => (true, INCREDIBLY_LARGE_NUMBER),
@@ -468,7 +469,8 @@ pub fn iterate_surface_temp(
 /// A body is tidally locked when it turns once per orbit. The day length is in hours, the orbital period in Earth days.
 pub fn check_tidal_lock(day_length: f64, orbital_period: f64) -> bool {
     let year_in_hours = orbital_period * HOURS_PER_DAY;
-    (day_length - year_in_hours).abs() <= year_in_hours * 1.0e-9
+    // As a ratio, zero and infinite periods compare as not locked.
+    (day_length / year_in_hours - 1.0).abs() <= 1.0e-9
 }
 
 fn lim(x: f64) -> f64 {
@@ -586,6 +588,54 @@ mod tests {
         let (day, locked) = day_and_lock(&mut moon, earth);
         assert!((27.0..28.0).contains(&(day / HOURS_PER_DAY)), "{} hours", day);
         assert!(locked);
+    }
+
+    #[test]
+    fn resonance_is_cleared_when_a_body_is_recalculated() {
+        let mut planet = body(0.387, 0.2056, 3.301e26, 2440.0, 5.43, 1.0);
+        day_and_lock(&mut planet, 1.0);
+        assert!(planet.resonant_period);
+
+        planet.e = 0.0;
+        let (_, locked) = day_and_lock(&mut planet, 1.0);
+        assert!(locked);
+        assert!(!planet.resonant_period);
+    }
+
+    #[test]
+    fn geology_follows_the_lock_when_a_body_is_recalculated() {
+        // Mercury's mass, too small for an atmosphere, moved from a close orbit to a wide one.
+        let mut planet = body(0.2, 0.0, 3.301e26, 2440.0, 5.43, 1.0);
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        let mut derive = |planet: &mut Planetesimal| {
+            planet.derive_planetary_environment(&1.0, &1.0, &1.0e10, &(0.8, 1.7), &mut rng);
+            (planet.is_tidally_locked, planet.tectonic_activity, planet.magnetosphere)
+        };
+        assert_eq!(derive(&mut planet), (true, true, true));
+        planet.a = 1.0;
+        assert_eq!(derive(&mut planet), (false, false, false));
+    }
+
+    #[test]
+    fn zero_and_infinite_periods_are_not_locked() {
+        assert!(check_tidal_lock(24.0, 1.0));
+        assert!(!check_tidal_lock(12.0, f64::INFINITY));
+        assert!(!check_tidal_lock(f64::INFINITY, f64::INFINITY));
+        assert!(!check_tidal_lock(f64::INFINITY, 1.0));
+        assert!(!check_tidal_lock(0.0, 0.0));
+    }
+
+    #[test]
+    fn a_red_dwarf_does_not_slow_planets_for_its_whole_lifetime() {
+        // The star lives for about 3 trillion years. Over that time this planet would stop turning.
+        let mut accrete = crate::Accrete::new(1);
+        accrete.stellar_mass = 0.1;
+        accrete.stellar_luminosity = 0.1_f64.powf(3.5);
+        accrete.planet_mass = 1.0 / EARTH_MASSES_PER_SOLAR_MASS;
+        accrete.planet_a = 0.3;
+        accrete.planet_e = 0.0;
+        let planet = accrete.planet();
+        assert!(!planet.is_tidally_locked, "{} hours", planet.day_hours);
     }
 
     #[test]
