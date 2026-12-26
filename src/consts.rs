@@ -38,9 +38,9 @@ pub const EARTH_MASS_IN_GRAMS: f64 = 5.977E27;
 pub const SOLAR_RADIUS: f64 = 0.00465047;
 
 /// Units of cm
-pub const EARTH_RADIUS: f64 = 6.378E6;
+pub const EARTH_RADIUS: f64 = 6.378E8;
 
-pub const EARTH_RADIUS_IN_CM: f64 = 6.378e6;
+pub const EARTH_RADIUS_IN_CM: f64 = EARTH_RADIUS;
 pub const EARTH_RADIUS_IN_KM: f64 = 6378.0;
 
 /// Units of cm/sec2
@@ -86,6 +86,10 @@ pub const WATER_ALBEDO: f64 = 0.04;
 pub const AIRLESS_ICE_ALBEDO: f64 = 0.5;
 pub const ICE_ALBEDO: f64 = 0.7;
 pub const SECONDS_PER_HOUR: f64 = 3600.0;
+pub const HOURS_PER_DAY: f64 = 24.0;
+
+/// Units of years. The upper end of the range Starform and StarGen draw a system's age from.
+pub const MAX_SYSTEM_AGE: f64 = 6.0e9;
 
 pub const CM_PER_AU: f64 = 1.495978707E13;
 pub const CM_PER_KM: f64 = 1.0E5;

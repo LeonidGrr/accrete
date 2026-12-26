@@ -107,10 +107,12 @@ pub fn period(separation: &f64, small_mass: &f64, large_mass: &f64) -> f64 {
 /// Fogg's information for this routine came from Dole "Habitable Planets for Man", Blaisdell Publishing Company, NY, 1964. From this, he came up with his eq.12, which is the equation for the base_angular_velocity below.
 /// Going a bit further, he found an equation for the change in angular velocity per time (dw/dt) from P. Goldreich and S. Soter's paper "Q in the Solar System" in Icarus, vol 5, pp.375-389 (1966).
 /// Comparing to the change in angular velocity for the Earth, we can come up with an approximation for our new planet (his eq.13) and take that into account.
-pub fn day_length(planet: &mut Planetesimal, stellar_mass: &f64, main_sequence_age: &f64) -> f64 {
+/// The age of the system is in years. Returns the day length in hours and sets `resonant_period`.
+pub fn day_length(planet: &mut Planetesimal, stellar_mass: &f64, age: &f64) -> f64 {
+    planet.resonant_period = false;
     let planet_mass_in_grams = planet.mass * SOLAR_MASS_IN_GRAMS;
     let equatorial_radius_in_cm = planet.radius * CM_PER_KM;
-    let year_in_hours = planet.orbital_period_days;
+    let year_in_hours = planet.orbital_period_days * HOURS_PER_DAY;
 
     let k2 = match planet.is_gas_giant {
         true => 0.24,
@@ -118,7 +120,7 @@ pub fn day_length(planet: &mut Planetesimal, stellar_mass: &f64, main_sequence_a
     };
 
     let base_angular_velocity =
-        (2.0 * J * planet_mass_in_grams).sqrt() / (k2 * equatorial_radius_in_cm.powf(2.0));
+        (2.0 * J * planet_mass_in_grams / (k2 * equatorial_radius_in_cm.powf(2.0))).sqrt();
 
     let change_in_angular_velocity = CHANGE_IN_EARTH_ANG_VEL
         * (planet.density / EARTH_DENSITY)
@@ -127,7 +129,7 @@ pub fn day_length(planet: &mut Planetesimal, stellar_mass: &f64, main_sequence_a
         * stellar_mass.powf(2.0)
         * (1.0 / planet.a.powf(6.0));
 
-    let ang_velocity = base_angular_velocity + (change_in_angular_velocity * main_sequence_age);
+    let ang_velocity = base_angular_velocity + (change_in_angular_velocity * age);
 
     let (stopped, day_in_hours) = match ang_velocity <= 0.0 {
         true => (true, INCREDIBLY_LARGE_NUMBER),
@@ -464,9 +466,11 @@ pub fn iterate_surface_temp(
     planet.surface_temp_kelvin = float_to_precision(surface_temp_kelvin);
 }
 
+/// A body is tidally locked when it turns once per orbit. The day length is in hours, the orbital period in Earth days.
 pub fn check_tidal_lock(day_length: f64, orbital_period: f64) -> bool {
-    let error_margin = f64::EPSILON;
-    (day_length - orbital_period * day_length).abs() < error_margin
+    let year_in_hours = orbital_period * HOURS_PER_DAY;
+    // As a ratio, zero and infinite periods compare as not locked.
+    (day_length / year_in_hours - 1.0).abs() <= 1.0e-9
 }
 
 fn lim(x: f64) -> f64 {
@@ -521,4 +525,127 @@ pub fn get_day_night_temp_kelvin(planet: &mut Planetesimal) {
 
     planet.max_temp_kelvin = float_to_precision(max_temp);
     planet.min_temp_kelvin = float_to_precision(min_temp);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    const SOLAR_SYSTEM_AGE: f64 = 4.6e9;
+
+    /// A body with the given orbit (AU), mass (g), radius (km) and density (g/cc). `primary` is the mass it orbits, in solar masses.
+    fn body(a: f64, e: f64, grams: f64, radius: f64, density: f64, primary: f64) -> Planetesimal {
+        let mut planet = Planetesimal::new(&0.3, &50.0, &mut ChaCha8Rng::seed_from_u64(1));
+        planet.a = a;
+        planet.e = e;
+        planet.mass = grams / SOLAR_MASS_IN_GRAMS;
+        planet.radius = radius;
+        planet.density = density;
+        planet.orbital_period_days = period(&a, &planet.mass, &primary);
+        planet
+    }
+
+    fn day_and_lock(planet: &mut Planetesimal, primary: f64) -> (f64, bool) {
+        let day = day_length(planet, &primary, &SOLAR_SYSTEM_AGE);
+        (day, check_tidal_lock(day, planet.orbital_period_days))
+    }
+
+    #[test]
+    fn earth_turns_in_about_16_hours() {
+        // The model leaves out the Moon, which has slowed the real Earth to 24 hours.
+        let mut earth = body(1.0, 0.0167, EARTH_MASS_IN_GRAMS, 6378.0, EARTH_DENSITY, 1.0);
+        let (day, locked) = day_and_lock(&mut earth, 1.0);
+        assert!((15.5..17.0).contains(&day), "{} hours", day);
+        assert!(!locked);
+        assert!(!earth.resonant_period);
+    }
+
+    #[test]
+    fn jupiter_turns_in_under_10_hours() {
+        let mut jupiter = body(5.2, 0.049, 1.898e30, 71492.0, 1.33, 1.0);
+        jupiter.is_gas_giant = true;
+        let (day, locked) = day_and_lock(&mut jupiter, 1.0);
+        assert!((7.0..10.0).contains(&day), "{} hours", day);
+        assert!(!locked);
+    }
+
+    #[test]
+    fn mercury_is_in_a_spin_orbit_resonance() {
+        // The real Mercury turns in 58.6 Earth days.
+        let mut mercury = body(0.387, 0.2056, 3.301e26, 2440.0, 5.43, 1.0);
+        let (day, locked) = day_and_lock(&mut mercury, 1.0);
+        assert!((57.0..60.0).contains(&(day / HOURS_PER_DAY)), "{} hours", day);
+        assert!(mercury.resonant_period);
+        assert!(!locked);
+    }
+
+    #[test]
+    fn the_moon_is_locked_to_the_earth() {
+        let earth = EARTH_MASS_IN_GRAMS / SOLAR_MASS_IN_GRAMS;
+        let mut moon = body(0.00257, 0.055, 7.342e25, 1737.4, 3.34, earth);
+        let (day, locked) = day_and_lock(&mut moon, earth);
+        assert!((27.0..28.0).contains(&(day / HOURS_PER_DAY)), "{} hours", day);
+        assert!(locked);
+    }
+
+    #[test]
+    fn resonance_is_cleared_when_a_body_is_recalculated() {
+        let mut planet = body(0.387, 0.2056, 3.301e26, 2440.0, 5.43, 1.0);
+        day_and_lock(&mut planet, 1.0);
+        assert!(planet.resonant_period);
+
+        planet.e = 0.0;
+        let (_, locked) = day_and_lock(&mut planet, 1.0);
+        assert!(locked);
+        assert!(!planet.resonant_period);
+    }
+
+    #[test]
+    fn geology_follows_the_lock_when_a_body_is_recalculated() {
+        // Mercury's mass, too small for an atmosphere, moved from a close orbit to a wide one.
+        let mut planet = body(0.2, 0.0, 3.301e26, 2440.0, 5.43, 1.0);
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        let mut derive = |planet: &mut Planetesimal| {
+            planet.derive_planetary_environment(&1.0, &1.0, &1.0e10, &(0.8, 1.7), &mut rng);
+            (planet.is_tidally_locked, planet.tectonic_activity, planet.magnetosphere)
+        };
+        assert_eq!(derive(&mut planet), (true, true, true));
+        planet.a = 1.0;
+        assert_eq!(derive(&mut planet), (false, false, false));
+    }
+
+    #[test]
+    fn zero_and_infinite_periods_are_not_locked() {
+        assert!(check_tidal_lock(24.0, 1.0));
+        assert!(!check_tidal_lock(12.0, f64::INFINITY));
+        assert!(!check_tidal_lock(f64::INFINITY, f64::INFINITY));
+        assert!(!check_tidal_lock(f64::INFINITY, 1.0));
+        assert!(!check_tidal_lock(0.0, 0.0));
+    }
+
+    #[test]
+    fn a_red_dwarf_does_not_slow_planets_for_its_whole_lifetime() {
+        // The star lives for about 3 trillion years. Over that time this planet would stop turning.
+        let mut accrete = crate::Accrete::new(1);
+        accrete.stellar_mass = 0.1;
+        accrete.stellar_luminosity = 0.1_f64.powf(3.5);
+        accrete.planet_mass = 1.0 / EARTH_MASSES_PER_SOLAR_MASS;
+        accrete.planet_a = 0.3;
+        accrete.planet_e = 0.0;
+        let planet = accrete.planet();
+        assert!(!planet.is_tidally_locked, "{} hours", planet.day_hours);
+    }
+
+    #[test]
+    fn a_single_planet_has_a_finite_density() {
+        let mut accrete = crate::Accrete::new(1);
+        accrete.planet_mass = 1.0 / EARTH_MASSES_PER_SOLAR_MASS;
+        accrete.planet_a = 1.0;
+        accrete.planet_e = 0.0;
+        let planet = accrete.planet();
+        assert!((3.0..8.0).contains(&planet.density), "{} g/cc", planet.density);
+        assert!(planet.day_hours < planet.orbital_period_days * HOURS_PER_DAY);
+    }
 }
